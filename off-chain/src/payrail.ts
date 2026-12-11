@@ -9,6 +9,7 @@ import {
   mConStr1,
   networkConfig,
   type NetworkInput,
+  output,
   type PartEntry,
   type PlutusScript,
   resolveScriptHash,
@@ -38,6 +39,7 @@ import {
   vestingScriptAddress,
   walletConfigToData,
   type WalletDatum,
+  walletDatumToData,
   walletDepositParts,
   walletMintParts,
   walletSpendParts,
@@ -275,8 +277,18 @@ export const RECOVER_REDEEMER: Data = mConStr1([]);
 
 /** The chain's "now": the latest block's time (POSIX ms). */
 export async function chainNow(fetcher: IFetcher): Promise<number> {
-  const block = await fetcher.get("blocks/latest");
-  return Number(block.time) * 1000;
+  // `IFetcher.get` takes a raw provider path: Blockfrost and Yaci serve
+  // `blocks/latest`, Koios serves `tip`.
+  try {
+    const block = await fetcher.get("blocks/latest");
+    if (Number.isFinite(Number(block?.time))) return Number(block.time) * 1000;
+  } catch {
+    // not a Blockfrost-compatible provider
+  }
+  const tip = await fetcher.get("tip");
+  const time = Number(Array.isArray(tip) ? tip[0]?.block_time : tip?.block_time);
+  if (!Number.isFinite(time)) throw new Error("Could not read the chain tip time");
+  return time * 1000;
 }
 
 export type PayrailInput = {
@@ -332,6 +344,9 @@ export class Payrail {
       },
       applyAuth: admin,
       networkId: networkConfig(args.network).networkId === 1 ? 1 : 0,
+      // The default 1.5 ADA is below min-UTxO once the datum holds a 3-member
+      // WalletConfig; leave headroom for a larger board.
+      minUtxoLovelace: 3_000_000n,
     });
     return builder.build(parts, { payer: args.admin });
   }
@@ -339,18 +354,27 @@ export class Payrail {
   /** Step 2: mint the treasury NFT and publish its three spender scripts. */
   async mintTreasury(admin: TxWallet, seed: PayerUtxo): Promise<BuiltTx> {
     const s = this.scripts;
-    return this.builder.build(
-      walletMintParts({
-        script: s.wallet,
-        walletTokenName: WALLET_TOKEN_NAME,
-        seedUtxo: toMeshUtxo(seed),
-        datum: treasuryDatum(s, { period: 0, accSpend: 0 }),
-        admin: keyCred(this.deployment.adminKeyHash),
-        registerScripts: [s.payroll, s.period, s.feeCap],
-        networkId: this.networkId,
-      }),
-      { payer: admin },
-    );
+    const datum = treasuryDatum(s, { period: 0, accSpend: 0 });
+    const parts = walletMintParts({
+      script: s.wallet,
+      walletTokenName: WALLET_TOKEN_NAME,
+      seedUtxo: toMeshUtxo(seed),
+      datum,
+      admin: keyCred(this.deployment.adminKeyHash),
+      registerScripts: [s.payroll, s.period, s.feeCap],
+      networkId: this.networkId,
+    });
+    // walletMintParts hardcodes 1.5 ADA on the wallet output (no option), below
+    // min-UTxO once the datum lists three delegated scripts. Rebuild that last
+    // part, same label/address/datum, with 3 ADA.
+    if (parts.length !== 5) throw new Error("Unexpected walletMintParts shape");
+    parts[4] = output({
+      label: "wallet",
+      address: s.walletAddress,
+      value: { lovelace: 3_000_000n, [s.walletHash + WALLET_TOKEN_NAME]: 1n },
+      datum: { type: "inline", data: walletDatumToData(datum) },
+    });
+    return this.builder.build(parts, { payer: admin });
   }
 
   /** The treasury UTxO (the NFT-bearing UTxO at the wallet address). */

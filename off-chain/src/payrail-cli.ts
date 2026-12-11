@@ -7,6 +7,7 @@ import {
   KoiosProvider,
   MeshWallet,
   type NetworkInput,
+  output,
   TxBuilder,
   YaciProvider,
 } from "@meshsdk/core";
@@ -62,7 +63,10 @@ function provider(): ChainProvider {
   if (indexer) return new YaciProvider(indexer, process.env.YACI_ADMIN_URL);
   const bf = (process.env.BLOCKFROST_PROJECT_ID ?? "").trim();
   if (bf) return new BlockfrostProvider(bf);
-  return new KoiosProvider(`https://${NETWORK}.koios.rest/api/v1`);
+  // Network form on purpose: the URL form sends `Authorization: Bearer undefined`
+  // when no token is given, which public Koios rejects with 403.
+  const token = (process.env.KOIOS_TOKEN ?? "").trim();
+  return token ? new KoiosProvider(NETWORK, token) : new KoiosProvider(NETWORK);
 }
 
 async function wallet(p: ChainProvider, envVar: string): Promise<{ w: MeshWallet; address: string; keyHash: string }> {
@@ -79,7 +83,10 @@ async function waitForTx(p: ChainProvider, txHash: string, timeoutMs = 300_000):
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
-      if ((await p.fetchUTxOs(txHash)).length > 0) return;
+      // fetchTxInfo works on Blockfrost, Koios and Yaci; Koios' fetchUTxOs by
+      // tx hash did not see confirmed transactions reliably.
+      const info = await p.fetchTxInfo(txHash);
+      if (info && (info as { hash?: string }).hash) return;
     } catch {
       // not indexed yet
     }
@@ -119,6 +126,26 @@ async function main(): Promise<void> {
   const [cmd, ...args] = process.argv.slice(2);
   const p = provider();
   const network: NetworkInput = NETWORK;
+
+  if (cmd === "prepare") {
+    // Give each contributor fees + collateral, and split the admin funds into
+    // separate UTxOs (the board and the treasury each need a one-shot seed).
+    const admin = await wallet(p, "MNEMONIC");
+    const contributors = await Promise.all(["CONTRIBUTOR_MNEMONIC", "CONTRIBUTOR_2_MNEMONIC"].map((v) => wallet(p, v)));
+    const built = await new TxBuilder({ network, provider: p }).build(
+      [
+        ...contributors.map((c) => output({ address: c.address, value: { lovelace: 20_000_000n } })),
+        output({ address: admin.address, value: { lovelace: 50_000_000n } }),
+        output({ address: admin.address, value: { lovelace: 50_000_000n } }),
+      ],
+      { payer: admin.w },
+    );
+    await built.sign({ signers: [admin.w] });
+    await built.submit();
+    await waitForTx(p, built.txHash);
+    console.log(`prepare: confirmed https://${NETWORK}.cardanoscan.io/transaction/${built.txHash}`);
+    return;
+  }
 
   if (cmd === "deploy") {
     const admin = await wallet(p, "MNEMONIC");
@@ -162,19 +189,43 @@ async function main(): Promise<void> {
   const rec = load();
   const payrail = new Payrail({ provider: p, network, deployment: rec.deployment });
 
+  if (cmd === "mint") {
+    // Resume a deploy after the board launch: mint with the recorded seed.
+    const admin = await wallet(p, "MNEMONIC");
+    const { utxos } = await new TxBuilder({ network, provider: p }).readPayer(admin.w);
+    const ref = rec.deployment.wallet.seedUtxo;
+    const seed = utxos.find((u) => u.txHash === ref.txHash && u.outputIndex === ref.outputIndex);
+    if (!seed) throw new Error("The recorded treasury seed UTxO is no longer in the admin wallet");
+    await send(p, rec, "mint-treasury", await payrail.mintTreasury(admin.w, seed), [admin.w]);
+    return;
+  }
+
+  if (cmd === "fund") {
+    const admin = await wallet(p, "MNEMONIC");
+    const ada = BigInt(args[0] ?? "300");
+    await send(p, rec, "fund-treasury", await payrail.fund(admin.w, ada * 1_000_000n), [admin.w]);
+    return;
+  }
+
   if (cmd === "payroll") {
     const admin = await wallet(p, "MNEMONIC");
     const [b1, b2] = await Promise.all([wallet(p, "BOARD_1_MNEMONIC"), wallet(p, "BOARD_2_MNEMONIC")]);
+    const alias: { [k: string]: string } = {};
+    for (const [name, envVar] of [["contributor", "CONTRIBUTOR_MNEMONIC"], ["contributor2", "CONTRIBUTOR_2_MNEMONIC"]] as const) {
+      if (process.env[envVar]) alias[name] = (await wallet(p, envVar)).keyHash;
+    }
     const streams = (args[0] ?? "").split(",").filter(Boolean).map((entry) => {
-      const [keyHash, ada] = entry.split(":");
+      const [who, ada] = entry.split(":");
       return {
-        beneficiaryKeyHash: keyHash!,
+        beneficiaryKeyHash: alias[who!] ?? who!,
         lovelace: BigInt(ada ?? "0") * 1_000_000n,
         durationMs: rec.deployment.policy.minDurationMs,
       };
     });
     if (streams.length === 0) throw new Error("usage: payroll <keyHash>:<ada>[,...]");
+    console.log(`payroll: building ${streams.length} streams, signed by 2 of 3 board members ...`);
     const { built } = await payrail.runPayroll(admin.w, streams, [b1.keyHash, b2.keyHash]);
+    console.log(`payroll: built ${built.txHash} (fee ${built.fee}); signing ...`);
     await send(p, rec, "payroll-run", built, [admin.w, b1.w, b2.w]);
     return;
   }
