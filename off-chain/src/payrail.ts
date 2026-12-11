@@ -295,7 +295,15 @@ export type PayrailInput = {
   provider: ChainProvider;
   network: NetworkInput;
   deployment: PayrailDeployment;
+  /**
+   * Upper bound of a treasury spend's validity window, in ms (default 10 min).
+   * A node only converts slots to time up to its forecast horizon: about 1.5
+   * days on preprod/mainnet, a few minutes on a Yaci devnet with short epochs.
+   */
+  validityMs?: number;
 };
+
+const DEFAULT_VALIDITY_MS = 600_000;
 
 export class Payrail {
   readonly scripts: PayrailScripts;
@@ -303,6 +311,7 @@ export class Payrail {
   readonly networkId: 0 | 1;
   private readonly provider: ChainProvider;
   private readonly builder: TxBuilder;
+  private readonly validityMs: number;
 
   constructor(input: PayrailInput) {
     this.provider = input.provider;
@@ -310,6 +319,7 @@ export class Payrail {
     this.networkId = networkConfig(input.network).networkId === 1 ? 1 : 0;
     this.scripts = payrailScripts(input.deployment, this.networkId);
     this.builder = new TxBuilder({ network: input.network, provider: input.provider });
+    this.validityMs = input.validityMs ?? DEFAULT_VALIDITY_MS;
   }
 
   /**
@@ -427,7 +437,7 @@ export class Payrail {
     const interval = this.deployment.policy.periodMs;
     const validFrom = slotStart(this.builder, await chainNow(this.provider));
     const periodEnd = (Math.floor(validFrom / interval) + 1) * interval;
-    const validUntil = slotStart(this.builder, Math.min(validFrom + 600_000, periodEnd));
+    const validUntil = slotStart(this.builder, Math.min(validFrom + this.validityMs, periodEnd));
     return { validFrom, validUntil, periodEnd };
   }
 

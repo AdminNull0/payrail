@@ -134,7 +134,10 @@ just frontend     # Payrail console against preprod on http://127.0.0.1:5173
   `Recover` used as a payout).
 - `off-chain/src/payrail.integration.test.ts`: full cycle on Yaci DevKit (board, treasury, funding,
   rejected plain payout, 2-of-3 payroll run, claim, recovery), gated like the scaffold's test on a
-  live devnet.
+  live devnet. It uses a 2-minute validity window because the devnet's short epochs keep the node's
+  time horizon only minutes ahead of the tip (a 10-minute window is refused with `PastHorizon`).
+- Last full run of `just test` (Linux, Yaci DevKit 0.12): Aiken 30/30, vitest 11/11 including the
+  Payrail E2E (50 s) and the scaffold's gift-card E2E (374 s), "All tests passed".
 
 ### Operate a treasury (CLI)
 

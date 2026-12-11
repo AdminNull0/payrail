@@ -54,7 +54,25 @@ async function freshWallet(provider: YaciProvider, fundAda: string[]): Promise<{
 
 async function submit(provider: YaciProvider, built: BuiltTx, signers: MeshWallet[]): Promise<string> {
   await built.sign({ signers });
-  await built.submit();
+  try {
+    await built.submit();
+  } catch (error) {
+    // MeshJS reports a refusal generically; ask the devnet itself for the
+    // ledger's reason so a failing run says why, then fail as before.
+    const causes: string[] = [];
+    for (let e: unknown = error; e instanceof Error; e = e.cause) causes.push(`${e.name}: ${e.message}`);
+    let ledger = "(no signed transaction)";
+    if (built.signedTx) {
+      const res = await fetch(new URL("tx/submit", indexerUrl.endsWith("/") ? indexerUrl : `${indexerUrl}/`), {
+        method: "POST",
+        headers: { "Content-Type": "application/cbor" },
+        body: Buffer.from(built.signedTx, "hex"),
+      });
+      ledger = `${res.status} ${await res.text()}`;
+    }
+    console.error(`submit ${built.txHash} refused (fee ${built.fee}):\n  ${causes.join("\n  ")}\n  ledger: ${ledger}`);
+    throw error;
+  }
   await waitForTx(provider, built.txHash);
   return built.txHash;
 }
@@ -101,7 +119,9 @@ async function submit(provider: YaciProvider, built: BuiltTx, signers: MeshWalle
       }),
       [admin.wallet],
     );
-    const payrail = new Payrail({ provider, network, deployment });
+    // Yaci's short epochs keep the node's time horizon a few minutes ahead of
+    // the tip, so a 10-minute validity window cannot be translated (PastHorizon).
+    const payrail = new Payrail({ provider, network, deployment, validityMs: 120_000 });
 
     // 2-3. Mint the treasury (publishes payroll_only, period limit, fee cap) and fund it.
     await submit(provider, await payrail.mintTreasury(admin.wallet, walletSeed!), [admin.wallet]);
