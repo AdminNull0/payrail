@@ -41,8 +41,16 @@ DEVNET_PID=""
 # NODE_VERSION (set by the official Node.js images) as the node version.
 if [ ! -x "$HOME/.yaci-cli/cardano-node/bin/cardano-node" ]; then
   echo "Downloading cardano-node for Yaci DevKit (first run) ..."
-  (unset NODE_VERSION; timeout 900 yaci-devkit download -c node </dev/null >/dev/null 2>&1) || true
+  (unset NODE_VERSION; yaci-devkit download -c node </dev/null >/dev/null 2>&1) &
+  waited=0
+  while [ ! -x "$HOME/.yaci-cli/cardano-node/bin/cardano-node" ] && [ "$waited" -lt 900 ]; do
+    sleep 2
+    waited=$((waited + 2))
+  done
+  sleep 10 # let the extraction finish the remaining binaries
   pkill -f "$HOME/.yaci-cli/" 2>/dev/null || true
+  pkill -f yaci-cli 2>/dev/null || true
+  rm -f "$YACI_PIDFILE"
 fi
 unset NODE_VERSION
 

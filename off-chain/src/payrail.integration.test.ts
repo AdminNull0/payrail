@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 
 import { config as loadDotenv } from "dotenv";
-import { type BuiltTx, deserializeAddress, MeshWallet, TxBuilder, YaciProvider } from "@meshsdk/core";
+import { type BuiltTx, deserializeAddress, MeshWallet, TxBuilder, type UTxO, YaciProvider } from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
 import { hasBundledBlueprint } from "./contract.js";
@@ -20,6 +20,26 @@ const adminUrl = (process.env.YACI_ADMIN_URL ?? "http://localhost:10000").trim()
 const canRun = indexerUrl !== "" && hasBundledBlueprint();
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// Yaci Store reports inline-datum UTxOs with a dataHash that does not match the
+// hash of the plutusData bytes it returns, which the MeshJS TxBuilder rejects.
+// With an inline datum the hash is redundant (the ledger reads the datum from
+// the chain), so drop it and keep the inline datum.
+const withoutRedundantDataHash = (utxo: UTxO): UTxO => {
+  if (utxo.output.plutusData === undefined || utxo.output.dataHash === undefined) return utxo;
+  const { dataHash: _redundant, ...output } = utxo.output;
+  return { ...utxo, output };
+};
+
+class YaciDevnetProvider extends YaciProvider {
+  override async fetchAddressUTxOs(address: string, asset?: string): Promise<UTxO[]> {
+    return (await super.fetchAddressUTxOs(address, asset)).map(withoutRedundantDataHash);
+  }
+
+  override async fetchUTxOs(hash: string, index?: number): Promise<UTxO[]> {
+    return (await super.fetchUTxOs(hash, index)).map(withoutRedundantDataHash);
+  }
+}
 
 async function freshWallet(provider: YaciProvider, fundAda: string[]): Promise<{ wallet: MeshWallet; address: string; keyHash: string }> {
   const brewed = MeshWallet.brew();
@@ -41,14 +61,14 @@ async function submit(provider: YaciProvider, built: BuiltTx, signers: MeshWalle
 
 (canRun ? describe : describe.skip)("Payrail treasury on a Yaci devnet", () => {
   it("pays only through vesting streams and recovers unclaimed salary", async () => {
-    const provider = new YaciProvider(indexerUrl, adminUrl);
+    const provider = new YaciDevnetProvider(indexerUrl, adminUrl);
     const admin = await freshWallet(provider, ["10", "5000", "5000"]);
-    const [b1, b2, b3, alice] = await Promise.all([
-      freshWallet(provider, ["20"]),
-      freshWallet(provider, ["20"]),
-      freshWallet(provider, ["20"]),
-      freshWallet(provider, ["10", "20"]),
-    ]);
+    // Sequential on purpose: Yaci's faucet spends one UTxO per topup, so
+    // concurrent topups race for it ("All inputs are spent").
+    const b1 = await freshWallet(provider, ["20"]);
+    const b2 = await freshWallet(provider, ["20"]);
+    const b3 = await freshWallet(provider, ["20"]);
+    const alice = await freshWallet(provider, ["10", "20"]);
     const network = await resolveNetwork(
       { network: "preview", networkId: 0, provider: { kind: "yaci", url: indexerUrl, adminUrl }, mnemonic: [] },
       provider,
