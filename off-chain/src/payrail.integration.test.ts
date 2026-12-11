@@ -1,0 +1,122 @@
+import { existsSync } from "node:fs";
+
+import { config as loadDotenv } from "dotenv";
+import { type BuiltTx, deserializeAddress, MeshWallet, TxBuilder, YaciProvider } from "@meshsdk/core";
+import { describe, expect, it } from "vitest";
+
+import { hasBundledBlueprint } from "./contract.js";
+import { resolveNetwork, waitForTx, waitUntil } from "./node.js";
+import { outRefOf, Payrail, type PayrailDeployment } from "./payrail.js";
+
+// End-to-end test of the Payrail treasury on a real local devnet (Yaci DevKit),
+// gated exactly like the scaffold's gift-card integration test: it runs only
+// when INDEXER_URL points at a live devnet and the blueprint is bundled.
+
+for (const path of ["../.env", ".env.local", ".env"]) {
+  if (existsSync(path)) loadDotenv({ path, override: false });
+}
+const indexerUrl = (process.env.INDEXER_URL ?? "").trim();
+const adminUrl = (process.env.YACI_ADMIN_URL ?? "http://localhost:10000").trim();
+const canRun = indexerUrl !== "" && hasBundledBlueprint();
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function freshWallet(provider: YaciProvider, fundAda: string[]): Promise<{ wallet: MeshWallet; address: string; keyHash: string }> {
+  const brewed = MeshWallet.brew();
+  const words = Array.isArray(brewed) ? brewed : String(brewed).split(" ");
+  const wallet = new MeshWallet({ networkId: 0, fetcher: provider, submitter: provider, key: { type: "mnemonic", words } });
+  await wallet.init();
+  const address = await wallet.getChangeAddress();
+  for (const ada of fundAda) await provider.addressTopup(address, ada);
+  for (let i = 0; i < 60 && (await provider.fetchAddressUTxOs(address)).length < fundAda.length; i++) await wait(1000);
+  return { wallet, address, keyHash: deserializeAddress(address).pubKeyHash };
+}
+
+async function submit(provider: YaciProvider, built: BuiltTx, signers: MeshWallet[]): Promise<string> {
+  await built.sign({ signers });
+  await built.submit();
+  await waitForTx(provider, built.txHash);
+  return built.txHash;
+}
+
+(canRun ? describe : describe.skip)("Payrail treasury on a Yaci devnet", () => {
+  it("pays only through vesting streams and recovers unclaimed salary", async () => {
+    const provider = new YaciProvider(indexerUrl, adminUrl);
+    const admin = await freshWallet(provider, ["10", "5000", "5000"]);
+    const [b1, b2, b3, alice] = await Promise.all([
+      freshWallet(provider, ["20"]),
+      freshWallet(provider, ["20"]),
+      freshWallet(provider, ["20"]),
+      freshWallet(provider, ["10", "20"]),
+    ]);
+    const network = await resolveNetwork(
+      { network: "preview", networkId: 0, provider: { kind: "yaci", url: indexerUrl, adminUrl }, mnemonic: [] },
+      provider,
+    );
+
+    // 1. Board settings (2-of-3) seeded by one admin UTxO, treasury by another.
+    const builder = new TxBuilder({ network, provider });
+    const { utxos } = await builder.readPayer(admin.wallet);
+    const [boardSeed, walletSeed] = utxos.filter((u) => BigInt(u.value.lovelace ?? 0n) > 1_000_000_000n);
+    expect(boardSeed && walletSeed, "admin needs two large UTxOs").toBeTruthy();
+    const deployment: PayrailDeployment = {
+      network: "devnet",
+      adminKeyHash: admin.keyHash,
+      board: { seedUtxo: outRefOf(boardSeed!), members: [b1.keyHash, b2.keyHash, b3.keyHash], threshold: 2 },
+      wallet: { seedUtxo: outRefOf(walletSeed!) },
+      policy: {
+        minDurationMs: 20_000,
+        minGraceMs: 10_000,
+        maxStreamLovelace: 500_000_000,
+        periodMs: 2_592_000_000,
+        maxPerPeriodLovelace: 1_000_000_000,
+        maxFeeLovelace: 3_000_000,
+      },
+    };
+    await submit(
+      provider,
+      await Payrail.launchBoard({
+        provider, network, admin: admin.wallet, adminKeyHash: admin.keyHash, seed: boardSeed!,
+        members: deployment.board.members, threshold: 2,
+      }),
+      [admin.wallet],
+    );
+    const payrail = new Payrail({ provider, network, deployment });
+
+    // 2-3. Mint the treasury (publishes payroll_only, period limit, fee cap) and fund it.
+    await submit(provider, await payrail.mintTreasury(admin.wallet, walletSeed!), [admin.wallet]);
+    await submit(provider, await payrail.fund(admin.wallet, 800_000_000n), [admin.wallet]);
+    expect((await payrail.treasury()).lovelace).toBeGreaterThanOrEqual(800_000_000n);
+
+    // 4. A plain payout, even with 2-of-3 board signatures, fails evaluation.
+    const rejection = await payrail.attemptPlainPayout(admin.wallet, b3.address, 50_000_000n, [b1.keyHash, b2.keyHash]);
+    expect(rejection.length).toBeGreaterThan(0);
+
+    // 5. Payroll run: two streams in one transaction, signed by b1 + b2.
+    const run = await payrail.runPayroll(
+      admin.wallet,
+      [
+        { beneficiaryKeyHash: alice.keyHash, lovelace: 100_000_000n, durationMs: 20_000 },
+        { beneficiaryKeyHash: b3.keyHash, lovelace: 50_000_000n, durationMs: 20_000 },
+      ],
+      [b1.keyHash, b2.keyHash],
+    );
+    await submit(provider, run.built, [admin.wallet, b1.wallet, b2.wallet]);
+    const streams = await payrail.streams();
+    expect(streams.length).toBe(2);
+    expect((await payrail.treasury()).period.accSpend).toBe(150_000_000);
+
+    // 6. Alice claims her fully vested stream.
+    const aliceStream = streams.find((st) => st.datum.beneficiary.hash === alice.keyHash)!;
+    await waitUntil(provider, aliceStream.datum.endTime + 1_000);
+    await submit(provider, await payrail.claim(alice.wallet, aliceStream), [alice.wallet]);
+
+    // 7. b3 never claims: after recoveryTime the remainder returns to the treasury.
+    const unclaimed = (await payrail.streams()).find((st) => st.datum.beneficiary.hash === b3.keyHash)!;
+    const before = (await payrail.treasury()).lovelace;
+    await waitUntil(provider, unclaimed.datum.recoveryTime + 1_000);
+    await submit(provider, await payrail.recover(admin.wallet, unclaimed), [admin.wallet]);
+    expect((await payrail.treasury()).lovelace).toBeGreaterThanOrEqual(before + 50_000_000n);
+    expect(await payrail.streams()).toHaveLength(0);
+  }, 900_000);
+});

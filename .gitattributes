@@ -1,0 +1,5 @@
+# Shell scripts, Justfiles and sources must keep LF endings on every platform
+# (a CRLF `devnet-test.sh` fails on Linux with "set: Illegal option -").
+* text=auto eol=lf
+*.png binary
+*.pdf binary

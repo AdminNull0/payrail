@@ -56,5 +56,32 @@ create token lovelace: _install
 redeem txhash: _install
     npx tsx src/cli.ts redeem {{txhash}}
 
+# --- Payrail treasury (see ../README.md) --------------------------------------
+# Deploy: launch the 2-of-3 board Settings, mint the treasury (publishing
+# payroll_only, lovelace_spending_period_limit and fee_cap) and fund it with
+# <ada>. Writes deployments/<network>.json.
+payrail-deploy ada="300": _install
+    npx tsx src/payrail-cli.ts deploy {{ada}}
+
+# Payroll run: one vesting stream per <keyHash>:<ada>, comma separated, signed
+# by BOARD_1 and BOARD_2.
+payrail-payroll streams: _install
+    npx tsx src/payrail-cli.ts payroll {{streams}}
+
+# Try a plain payout from the treasury; the validators must reject it.
+payrail-attack address ada="50": _install
+    npx tsx src/payrail-cli.ts attack {{address}} {{ada}}
+
+# The contributor (CONTRIBUTOR_MNEMONIC) claims what has vested.
+payrail-claim: _install
+    npx tsx src/payrail-cli.ts claim
+
+# Return an expired stream's unclaimed remainder to the treasury.
+payrail-recover: _install
+    npx tsx src/payrail-cli.ts recover
+
+payrail-status: _install
+    npx tsx src/payrail-cli.ts status
+
 clean:
     @rm -rf node_modules dist

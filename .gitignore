@@ -23,3 +23,10 @@ off-chain/.env
 # OS
 .DS_Store
 Thumbs.db
+
+# Local devnet logs
+*.log
+
+# Off-chain secrets for multi-signer scripts (mnemonics), never committed
+off-chain/.env.*
+!off-chain/.env.example
