@@ -1,8 +1,9 @@
 //// Payrail `payroll_only`: a delegated withdraw-0 spender script for a
-//// contracts-library smart wallet. Stateless (`Data = 0`). Built on the
-//// library's withdrawal framework (`reference_publish` / `reference_withdraw`),
-//// following the same shape as the library's reference `fee_cap` validator.
-//// The rules live in `payroll_logic`.
+//// contracts-library smart wallet, and the `locker` of every payroll stream.
+//// Stateless (`Data = 0`). Built on the library's withdrawal framework
+//// (`reference_publish` / `reference_withdraw`), following the same shape as
+//// the library's reference `fee_cap` validator. The rules live in
+//// `payroll_logic`.
 
 use aiken/crypto.{ScriptHash}
 use aiken/interval.{Finite, Interval, IntervalBound, NegativeInfinity}
@@ -10,12 +11,16 @@ use cardano/address.{Address, Credential, Script, VerificationKey}
 use cardano/assets.{AssetName}
 use cardano/certificate.{Certificate}
 use cardano/transaction.{
-  InlineDatum, Input, NoDatum, Output, OutputReference, Transaction, placeholder,
+  DatumHash, InlineDatum, Input, NoDatum, Output, OutputReference, Transaction,
+  placeholder,
 }
 use contracts_library/smart_wallet/types.{WalletDatum}
 use contracts_library/smart_wallet/withdrawal
-use contracts_library/vesting/types.{VestedAsset, VestingDatum} as vesting
-use payroll_logic.{PayrollPolicy, only_payroll_streams, policy_valid}
+use contracts_library/vesting/types.{VestedAsset, VestingDatum} as vesting_types
+use payroll_logic.{
+  PayrollAction, PayrollPolicy, Recover, Run, only_payroll_streams,
+  policy_valid, recovers_into_treasury,
+}
 
 validator payroll_only(
   wallet: Credential,
@@ -38,17 +43,34 @@ validator payroll_only(
     )
   }
 
-  withdraw(_redeemer: Data, account: Credential, self: Transaction) {
+  withdraw(action: PayrollAction, account: Credential, self: Transaction) {
     expect Script(own_hash) = account
     let policy =
       PayrollPolicy { vesting_hash, min_duration, min_grace, max_stream }
+    let rule =
+      when action is {
+        Run ->
+          fn(t) {
+            only_payroll_streams(t, wallet, wallet_token_name, own_hash, policy)
+          }
+        Recover ->
+          fn(t) {
+            recovers_into_treasury(
+              t,
+              wallet,
+              wallet_token_name,
+              own_hash,
+              policy,
+            )
+          }
+      }
     withdrawal.reference_withdraw(
       self,
       wallet,
       wallet_token_name,
       own_hash,
       withdrawal.Spender,
-      fn(t) { only_payroll_streams(t, wallet, wallet_token_name, policy) },
+      rule,
     )
   }
 
@@ -92,6 +114,10 @@ fn wallet_cred() -> Credential {
   Script(wallet_hash)
 }
 
+fn own_cred() -> Credential {
+  Script(own_hash)
+}
+
 fn wallet_output_with(lovelace: Int, own_data: Data) -> Output {
   let datum: Data =
     WalletDatum { spenders: [Pair(own_hash, own_data)], depositors: [] }
@@ -109,20 +135,20 @@ fn wallet_output(lovelace: Int) -> Output {
   wallet_output_with(lovelace, zero)
 }
 
-fn wallet_input(lovelace: Int) -> Input {
+fn input_of(output: Output, index: Int) -> Input {
   Input {
     output_reference: OutputReference {
       transaction_id: #"9999999999999999999999999999999999999999999999999999999999999999",
-      output_index: 0,
+      output_index: index,
     },
-    output: wallet_output(lovelace),
+    output,
   }
 }
 
 fn stream_datum(beneficiary: ByteArray, total: Int) -> VestingDatum {
   VestingDatum {
     beneficiary: VerificationKey(beneficiary),
-    locker: wallet_cred(),
+    locker: own_cred(),
     vesting: [VestedAsset { policy: "", name: "", total }],
     start_time: now,
     end_time: now + min_duration_ms,
@@ -172,13 +198,13 @@ fn valid_from(start: Int) -> Interval {
 fn spend_tx(outputs: List<Output>) -> Transaction {
   Transaction {
     ..placeholder,
-    inputs: [wallet_input(100_000_000)],
+    inputs: [input_of(wallet_output(100_000_000), 0)],
     outputs: outputs,
     validity_range: valid_from(now),
   }
 }
 
-fn run(tx: Transaction) -> Bool {
+fn run_with(action: PayrollAction, tx: Transaction) -> Bool {
   payroll_only.withdraw(
     wallet_cred(),
     token_name,
@@ -186,11 +212,17 @@ fn run(tx: Transaction) -> Bool {
     min_duration_ms,
     min_grace_ms,
     max_stream_lovelace,
-    "",
-    Script(own_hash),
+    action,
+    own_cred(),
     tx,
   )
 }
+
+fn run(tx: Transaction) -> Bool {
+  run_with(Run, tx)
+}
+
+// ---- Run: payroll streams ----------------------------------------------------
 
 test payroll_run_with_two_streams_is_accepted() {
   run(
@@ -204,7 +236,7 @@ test payroll_run_with_two_streams_is_accepted() {
   )
 }
 
-test payer_change_output_is_allowed_when_wallet_funds_only_streams() {
+test unrelated_output_is_allowed_when_wallet_outflow_is_fully_streamed() {
   run(
     spend_tx(
       [
@@ -214,7 +246,6 @@ test payer_change_output_is_allowed_when_wallet_funds_only_streams() {
       ],
     ),
   )
-    |> fn(ok) { ok }
 }
 
 test plain_payout_without_stream_is_rejected() fail {
@@ -235,13 +266,27 @@ test outflow_larger_than_streams_is_rejected() fail {
 
 test stream_with_foreign_locker_is_rejected() fail {
   let datum =
-    VestingDatum { ..stream_datum(alice, 30_000_000), locker: VerificationKey(attacker) }
+    VestingDatum {
+      ..stream_datum(alice, 30_000_000),
+      locker: VerificationKey(attacker),
+    }
+  run(spend_tx([wallet_output(70_000_000), stream_output(datum, 30_000_000)]))
+}
+
+test stream_locked_by_the_wallet_is_rejected() fail {
+  // A wallet-locked stream could never be recovered: the smart wallet has no
+  // withdraw handler to satisfy the vesting `locker` check.
+  let datum =
+    VestingDatum { ..stream_datum(alice, 30_000_000), locker: wallet_cred() }
   run(spend_tx([wallet_output(70_000_000), stream_output(datum, 30_000_000)]))
 }
 
 test stream_paying_the_treasury_itself_is_rejected() fail {
   let datum =
-    VestingDatum { ..stream_datum(alice, 30_000_000), beneficiary: wallet_cred() }
+    VestingDatum {
+      ..stream_datum(alice, 30_000_000),
+      beneficiary: wallet_cred(),
+    }
   run(spend_tx([wallet_output(70_000_000), stream_output(datum, 30_000_000)]))
 }
 
@@ -270,7 +315,8 @@ test too_short_stream_is_rejected() fail {
 
 test too_short_grace_is_rejected() fail {
   let base = stream_datum(alice, 30_000_000)
-  let datum = VestingDatum { ..base, recovery_time: base.end_time + min_grace_ms - 1 }
+  let datum =
+    VestingDatum { ..base, recovery_time: base.end_time + min_grace_ms - 1 }
   run(spend_tx([wallet_output(70_000_000), stream_output(datum, 30_000_000)]))
 }
 
@@ -278,7 +324,7 @@ test stream_above_max_is_rejected() fail {
   let tx =
     Transaction {
       ..placeholder,
-      inputs: [wallet_input(300_000_000)],
+      inputs: [input_of(wallet_output(300_000_000), 0)],
       outputs: [
         wallet_output(300_000_000 - max_stream_lovelace - 1),
         stream(alice, max_stream_lovelace + 1),
@@ -302,20 +348,20 @@ test underfunded_stream_output_is_rejected() fail {
 test native_token_stream_is_rejected() fail {
   let base = stream_datum(alice, 30_000_000)
   let datum =
-    VestingDatum { ..base, vesting: [VestedAsset { policy: attacker, name: "T", total: 1 }] }
+    VestingDatum {
+      ..base,
+      vesting: [VestedAsset { policy: attacker, name: "T", total: 1 }],
+    }
   run(spend_tx([wallet_output(70_000_000), stream_output(datum, 30_000_000)]))
 }
 
 test datum_hash_stream_is_rejected() fail {
-  let out =
-    Output { ..stream(alice, 30_000_000), datum: transaction.DatumHash(#"00") }
+  let out = Output { ..stream(alice, 30_000_000), datum: DatumHash(#"00") }
   run(spend_tx([wallet_output(70_000_000), out]))
 }
 
 test rewritten_own_data_is_rejected() fail {
-  run(
-    spend_tx([wallet_output_with(70_000_000, 1), stream(alice, 30_000_000)]),
-  )
+  run(spend_tx([wallet_output_with(70_000_000, 1), stream(alice, 30_000_000)]))
 }
 
 test spend_without_any_stream_is_rejected() fail {
@@ -327,7 +373,10 @@ test unbounded_validity_start_is_rejected() fail {
     Transaction {
       ..spend_tx([wallet_output(70_000_000), stream(alice, 30_000_000)]),
       validity_range: Interval {
-        lower_bound: IntervalBound { bound_type: NegativeInfinity, is_inclusive: True },
+        lower_bound: IntervalBound {
+          bound_type: NegativeInfinity,
+          is_inclusive: True,
+        },
         upper_bound: IntervalBound { bound_type: Finite(now), is_inclusive: True },
       },
     }
@@ -341,4 +390,59 @@ test treasury_donation_is_rejected() fail {
       treasury_donation: Some(1),
     }
   run(tx)
+}
+
+// ---- Recover: expired remainders return to the treasury ----------------------
+
+fn recover_tx(stream_input: Output, wallet_after: Int) -> Transaction {
+  Transaction {
+    ..placeholder,
+    inputs: [input_of(wallet_output(70_000_000), 0), input_of(stream_input, 1)],
+    outputs: [wallet_output(wallet_after)],
+    validity_range: valid_from(now + 10_000),
+  }
+}
+
+test recover_into_treasury_is_accepted() {
+  run_with(Recover, recover_tx(stream(alice, 30_000_000), 100_000_000))
+}
+
+test recover_that_keeps_part_of_the_remainder_is_rejected() fail {
+  run_with(Recover, recover_tx(stream(alice, 30_000_000), 90_000_000))
+}
+
+test recover_without_a_stream_input_is_rejected() fail {
+  let tx =
+    Transaction {
+      ..placeholder,
+      inputs: [input_of(wallet_output(70_000_000), 0)],
+      outputs: [wallet_output(70_000_000)],
+      validity_range: valid_from(now),
+    }
+  run_with(Recover, tx)
+}
+
+test recover_of_a_foreign_stream_is_rejected() fail {
+  let datum =
+    VestingDatum {
+      ..stream_datum(alice, 30_000_000),
+      locker: VerificationKey(attacker),
+    }
+  run_with(Recover, recover_tx(stream_output(datum, 30_000_000), 100_000_000))
+}
+
+test recover_redeemer_cannot_authorize_a_payout() fail {
+  // A Spend that drains the wallet while claiming to "recover": the wallet
+  // loses value, so the Recover rule rejects it.
+  let tx =
+    Transaction {
+      ..placeholder,
+      inputs: [
+        input_of(wallet_output(100_000_000), 0),
+        input_of(stream(alice, 30_000_000), 1),
+      ],
+      outputs: [wallet_output(70_000_000), key_output(attacker, 60_000_000)],
+      validity_range: valid_from(now),
+    }
+  run_with(Recover, tx)
 }
