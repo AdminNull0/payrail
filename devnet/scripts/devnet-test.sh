@@ -36,6 +36,16 @@ fi
 
 DEVNET_PID=""
 
+# Payrail change to the generated script: with yaci-devkit 0.12 `up` does not
+# fetch cardano-node by itself, `download` never exits, and yaci-cli reads
+# NODE_VERSION (set by the official Node.js images) as the node version.
+if [ ! -x "$HOME/.yaci-cli/cardano-node/bin/cardano-node" ]; then
+  echo "Downloading cardano-node for Yaci DevKit (first run) ..."
+  (unset NODE_VERSION; timeout 900 yaci-devkit download -c node </dev/null >/dev/null 2>&1) || true
+  pkill -f "$HOME/.yaci-cli/" 2>/dev/null || true
+fi
+unset NODE_VERSION
+
 # Is any of these PIDs (or `-PGID` process groups) still alive?
 any_alive() {
   for p in "$@"; do kill -0 "$p" 2>/dev/null && return 0; done
@@ -122,7 +132,7 @@ else
 fi
 DEVNET_PID=$!
 
-echo "Waiting for the devnet node, indexer and faucet (up to 150s) ..."
+echo "Waiting for the devnet node, indexer and faucet (up to 600s) ..."
 node -e "
 const url = '${API_URL}blocks/latest';
 const adminUrl = 'http://localhost:10000/local-cluster/api/admin/devnet/tip';
@@ -130,7 +140,7 @@ const faucetUrl = 'http://localhost:10000/local-cluster/api/addresses/topup';
 // An enterprise address with an all-zero key hash. Nobody can spend from it,
 // so the probe's ADA never shows up in a test wallet.
 const probeAddress = 'addr_test1vqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqd9tg5t';
-const deadline = Date.now() + 150000;
+const deadline = Date.now() + 600000;
 let firstHeight;
 let chainReady = false;
 let lastFaucet = 'no response';
