@@ -175,7 +175,8 @@ async function create(tokenName: string, lovelace: string): Promise<void> {
   const { txHash } = built;
   await waitForTx(provider, txHash, address);
 
-  console.log(`Gift card "${tokenName}" created.`);
+  const cardLabel = tokenName;
+  console.log(`Gift card "${cardLabel}" created.`);
   console.log(`  tx: ${txHash}`);
   console.log("Redeem it with:");
   console.log(`  npx tsx src/cli.ts redeem ${txHash}`);

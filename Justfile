@@ -43,6 +43,13 @@ build: build-on-chain build-off-chain
 test: build-on-chain test-on-chain test-off-chain test-integration
     @echo '{{BOLD + BLACK + BG_GREEN}}  ✓  All tests passed  {{NORMAL}}'
 
+# --- Frontend (Payrail console against preprod) ---
+# One command: installs dependencies when needed, then serves the console on
+# http://127.0.0.1:5173. Optional provider key: frontend/.env.local (see .env.example).
+frontend:
+    @echo '{{BOLD + CYAN}}▶ frontend · Payrail console · preprod{{NORMAL}}'
+    @cd frontend && if [ ! -d node_modules ] || [ package.json -nt node_modules ]; then npm install --no-fund --no-audit --loglevel=error; fi && npm run dev
+
 clean:
     just -f on-chain/Justfile clean
     just -f off-chain/Justfile clean

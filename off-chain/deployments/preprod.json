@@ -59,6 +59,11 @@
       "step": "claim",
       "txHash": "1ee0320f4ca23f07d3fa9bc517a68f199a5ff683edeeb9614918081e7cf5d1cc",
       "at": "2026-12-11T04:17:54.645Z"
+    },
+    {
+      "step": "recover",
+      "txHash": "86a708e677f6a751f39f7a0d959ba1c914d44f95fed1c48cd5af3a82bf806cba",
+      "at": "2026-12-11T04:34:19.203Z"
     }
   ],
   "addresses": {

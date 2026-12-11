@@ -1,0 +1,80 @@
+{
+  "deployment": {
+    "network": "preprod",
+    "adminKeyHash": "92004f2e86cdc8e709bde740b6ff80f7e4af70c40db046a61b46c9e2",
+    "board": {
+      "seedUtxo": {
+        "txHash": "3410c6187ece5408f769a85cc146161072a710dcc17a29d4f4b599fa0945dcb9",
+        "outputIndex": 2
+      },
+      "members": [
+        "66c63132f888bf3762e487d4d32b2e4c3370478a26b5e8abc4b2dac3",
+        "b7700f292deeaa395eac717b912ba69af8b25a25860d87aac1cb7a32",
+        "4662a2ef26759d7c56beae94acb290fc560227a12cdcde7cfff3525c"
+      ],
+      "threshold": 2
+    },
+    "wallet": {
+      "seedUtxo": {
+        "txHash": "3410c6187ece5408f769a85cc146161072a710dcc17a29d4f4b599fa0945dcb9",
+        "outputIndex": 3
+      }
+    },
+    "policy": {
+      "minDurationMs": 600000,
+      "minGraceMs": 600000,
+      "maxStreamLovelace": 200000000,
+      "periodMs": 2592000000,
+      "maxPerPeriodLovelace": 400000000,
+      "maxFeeLovelace": 3000000
+    }
+  },
+  "txs": [
+    {
+      "step": "launch-board",
+      "txHash": "9baa515262d2df7d9be03c8cad131f5b9d2353e39181af17da519833537bcf61",
+      "at": "2026-12-11T04:09:53.897Z"
+    },
+    {
+      "step": "mint-treasury",
+      "txHash": "f3c243ee249864352ef9ac1eee794cfa66a0344893de7d327b03bcfd58af77da",
+      "at": "2026-12-11T04:11:37.642Z"
+    },
+    {
+      "step": "fund-treasury",
+      "txHash": "fcac13b4a2f981146e90ab502a27bbcd5313b6c285f9b884473009d352fb6f06",
+      "at": "2026-12-11T04:12:23.660Z"
+    },
+    {
+      "step": "payroll-run",
+      "txHash": "171b00e244858135bcc6e2ce61cf5c4588150f723167202d583bf7b8c81829fd",
+      "at": "2026-12-11T04:14:49.471Z"
+    },
+    {
+      "step": "payroll-run",
+      "txHash": "b13cca192a8963cafc70ed47d9c37f83b6953d4adbb2194debbaecfa88cc3b91",
+      "at": "2026-12-11T04:16:38.470Z"
+    },
+    {
+      "step": "claim",
+      "txHash": "1ee0320f4ca23f07d3fa9bc517a68f199a5ff683edeeb9614918081e7cf5d1cc",
+      "at": "2026-12-11T04:17:54.645Z"
+    },
+    {
+      "step": "recover",
+      "txHash": "86a708e677f6a751f39f7a0d959ba1c914d44f95fed1c48cd5af3a82bf806cba",
+      "at": "2026-12-11T04:34:19.203Z"
+    }
+  ],
+  "addresses": {
+    "treasuryAddress": "addr_test1wpl07x65rawkrksphyjhlfngpav7ch5h6ncct750hn4na0g5x8p8q",
+    "treasuryPolicyId": "7eff1b541f5d61da01b9257fa6680f59ec5e97d4f185fa8fbceb3ebd",
+    "boardSettingsAddress": "addr_test1wzykflmm46lyhsvqeypzen0mtpy3u6fr6tls6z9dj958gvcsc30m6",
+    "boardSettingsPolicyId": "8964ff7baebe4bc180c9022ccdfb58491e6923d2ff0d08ad91687433",
+    "payrollOnlyScriptHash": "b69d35e65977f386a0ccbc70667c0b4c4d602ae3df48aa1e7423afc4",
+    "periodLimitScriptHash": "fed5b1d42636b606e540600216b98029a2af94e04808e01510456614",
+    "feeCapScriptHash": "8960d3d25fcba7637418ebeb43807184b7d987ca1bc2524c7ac40444",
+    "vestingScriptHash": "22de5b9b3db7c2e9f7cef943d5c8a6e667193114328c9676276a8bb1",
+    "vestingAddress": "addr_test1wq3dukum8kmu960hemu584wg5mnxwxf3zsege9nkya4ghvg0mmkaq"
+  }
+}

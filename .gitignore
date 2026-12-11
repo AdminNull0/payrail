@@ -27,6 +27,9 @@ Thumbs.db
 # Local devnet logs
 *.log
 
+# Wrangler local state
+.wrangler/
+
 # Off-chain secrets for multi-signer scripts (mnemonics), never committed
 off-chain/.env.*
 !off-chain/.env.example

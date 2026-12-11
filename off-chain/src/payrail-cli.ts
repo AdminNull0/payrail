@@ -14,6 +14,7 @@ import {
 
 import {
   type ChainProvider,
+  chainNow,
   outRefOf,
   Payrail,
   type PayrailDeployment,
@@ -249,7 +250,8 @@ async function main(): Promise<void> {
 
   if (cmd === "recover") {
     const admin = await wallet(p, "MNEMONIC");
-    const now = Date.now();
+    // Chain time, not the local clock: a skewed machine clock must not decide.
+    const now = await chainNow(p);
     const stream = (await payrail.streams()).find((st) => st.datum.recoveryTime <= now);
     if (!stream) throw new Error("No stream is past its recovery time yet");
     await send(p, rec, "recover", await payrail.recover(admin.w, stream), [admin.w]);
